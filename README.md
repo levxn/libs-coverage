@@ -12,11 +12,19 @@ Covers: **RPP**, **MIVisionX**, **rocAL**, **rocCV**, **rocDecode**,
 ## Quick start
 
 ```bash
-git clone --recurse-submodules <this-repo-url> libs-coverage
+git clone <this-repo-url> libs-coverage
 cd libs-coverage
-# if you cloned without --recurse-submodules:
-git submodule update --init --recursive
+coverage/common/sync-submodules.sh
 ```
+
+Don't use `--recurse-submodules` on the clone, or a bare `git submodule
+update --init --recursive` afterwards - the two monorepo submodules
+(`rocm-libraries`, `rocm-systems`) need a sparse, partial clone that only
+those commands don't know how to set up (see
+[`coverage/common/sync-submodules.sh`](coverage/common/sync-submodules.sh)'s
+header comment for why). This script is also safe to re-run any time later
+to pick up upstream `develop` updates - submodules with local
+branches/uncommitted changes are left untouched, never reset.
 
 Then follow [`skills/run-coverage/SKILL.md`](skills/run-coverage/SKILL.md) -
 plain, tool-agnostic step-by-step instructions (followable by hand or by any
@@ -52,7 +60,8 @@ libs-coverage/
 ├── coverage/                       # coverage-capture scripts, one folder per library
 │   ├── common/
 │   │   ├── detect-gpu-target.sh    # exports GPU_TARGETS (offload-arch -> rocm_agent_enumerator -> rocminfo)
-│   │   └── detect-rocm-path.sh     # exports ROCM_PATH (/opt/rocm -> ~/rocm/* -> which hipcc)
+│   │   ├── detect-rocm-path.sh     # exports ROCM_PATH (/opt/rocm -> ~/rocm/* -> which hipcc)
+│   │   └── sync-submodules.sh      # safe init/update for all 6 submodules (sparse clone + branch-aware sync)
 │   ├── rpp/
 │   │   ├── run_coverage.sh
 │   │   ├── generate_report.py
@@ -113,8 +122,15 @@ libs-coverage/
 1. **`libs/`** holds only *source* - git submodules pinned against canonical
    `ROCm/*` upstream repos (not personal forks), on `develop`. The two
    monorepos (`rocm-libraries`, `rocm-systems`) are sparse-checked-out so
-   only the relevant project directories are pulled down. Nothing under
-   `coverage/` or `dashboard/` ever writes into `libs/`.
+   only the relevant project directories are pulled down - that sparse
+   config is set up (and re-settable on any machine) by
+   `coverage/common/sync-submodules.sh`, since it's local git state that
+   doesn't travel with the repo itself. That same script is also what
+   safely re-syncs already-initialized submodules later: it only
+   fast-forwards a submodule that's clean and on `develop`, and leaves any
+   submodule with uncommitted changes or a different checked-out branch
+   (e.g. an in-progress coverage-improvement branch) completely alone.
+   Nothing under `coverage/` or `dashboard/` ever writes into `libs/`.
 
 2. **`coverage/<lib>/run_coverage.sh`** builds that library with LLVM
    coverage instrumentation (`-fprofile-instr-generate -fcoverage-mapping`,
