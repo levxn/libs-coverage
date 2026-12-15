@@ -18,15 +18,26 @@ before anything executes.**
 
 ```bash
 cd ~/libs-coverage   # or wherever this repo was cloned
-git submodule update --init --recursive
+coverage/common/sync-submodules.sh
 ```
 
-The two monorepo submodules (`libs/rocm-libraries`, `libs/rocm-systems`)
-use a sparse, partial clone limited to just the project(s) this repo
+Do **not** use a bare `git submodule update --init --recursive` for this -
+the two monorepo submodules (`libs/rocm-libraries`, `libs/rocm-systems`)
+need a sparse, partial clone limited to just the project(s) this repo
 actually needs (`projects/rpp`, and `projects/rocjpeg` + `projects/rocdecode`
-respectively) - `git submodule update --init` respects the sparse-checkout
-patterns already committed for them, so this does not pull down either
-monorepo in full.
+respectively). That sparse-checkout configuration is pure local git state
+(`.git/info/sparse-checkout`, a partial-clone filter) - it is **not**
+stored in `.gitmodules` or any committed file, so it never travels with a
+clone/push/pull. A bare `git submodule update --init` on a fresh machine
+would silently pull down both monorepos in full instead of respecting any
+sparse pattern. `coverage/common/sync-submodules.sh` reconstructs this
+local sparse config itself on whichever machine it's run, and also folds
+each submodule's gitdir into `.git/modules/` (`git submodule
+absorbgitdirs`) so it matches the structure of a normally-added submodule.
+
+This same script is also what Step 4 re-runs for already-initialized
+submodules - see Step 4 for why it's safe to re-run at any point, including
+when a submodule is mid-work on its own branch.
 
 ## Step 1 - Ask which libraries to run
 
@@ -107,13 +118,36 @@ and resolve that first; every per-library `run_coverage.sh` sources these
 same two scripts itself, so a failure here means every library's run would
 fail at this exact step anyway.
 
-Also confirm the submodules needed for this run are initialized (if Step 0
-was skipped or is stale):
+Also confirm the submodules needed for this run are initialized and
+up to date (if Step 0 was skipped, or it's been a while):
 
 ```bash
-git submodule status
-# re-run `git submodule update --init --recursive` if any are missing
+coverage/common/sync-submodules.sh                # all submodules, or:
+coverage/common/sync-submodules.sh rocal roccv     # just the libraries in this run
 ```
+
+This is safe to re-run at any point, including repeatedly across many
+sessions - it does **not** blindly reset submodules to whatever commit the
+superproject happens to have pinned. For each submodule it checks the
+*actual current state* first:
+
+- **Not yet cloned** - clones it (sparse, for the two monorepo
+  submodules).
+- **Clean working tree, on `develop`** - fetches and fast-forwards to the
+  latest `origin/develop`. This is the expected common case.
+- **Uncommitted changes, or checked out on any branch other than
+  `develop`** (including detached HEAD) - **left completely untouched**,
+  with a message explaining why. This is the case where someone has
+  checked out a feature branch inside a submodule to add more tests or
+  improve coverage - e.g. `git -C libs/rocCV checkout -b
+  more-line-coverage`. Running this script (or the skill in general) must
+  never silently detach HEAD away from that branch or discard that work;
+  the coverage run will simply build/test against whatever is currently
+  checked out, which is correct.
+
+If you need to see *why* a submodule was skipped, `git -C libs/<name>
+status` and `git -C libs/<name> branch --show-current` show exactly what
+the script saw.
 
 rocAL additionally needs `ROCAL_DATA_PATH` set explicitly (a MIVisionX-data
 checkout holding golden reference outputs - this is test data, not a
