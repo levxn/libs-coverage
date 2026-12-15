@@ -64,14 +64,22 @@
 #   ./coverage/run_coverage.sh [cpu|hip|both]      (default: both)
 #
 # Required env (optional overrides):
-#   ROCM_PATH   - ROCm install with clang/clang++/amdclang/amdclang++/
-#                 llvm-profdata/llvm-cov (defaults to
-#                 /home/lms/rocm/therock-10.3 on this box, same default used
-#                 by rocAL/rocCV/rocPyDecode's coverage scripts)
-#   GPU_TARGETS - defaults to gfx950 (this box's GPU). CI builds a handful of
-#                 runner-matched archs; a single-arch build is all a local
-#                 coverage run on this device needs and keeps the HIP build
-#                 fast.
+#   ROCM_PATH      - ROCm install with clang/clang++/amdclang/amdclang++/
+#                    llvm-profdata/llvm-cov (defaults to
+#                    /home/lms/rocm/therock-10.3 on this box, same default used
+#                    by rocAL/rocCV/rocPyDecode's coverage scripts)
+#   GPU_TARGETS    - defaults to gfx950 (this box's GPU). CI builds a handful of
+#                    runner-matched archs; a single-arch build is all a local
+#                    coverage run on this device needs and keeps the HIP build
+#                    fast.
+#   RPP_INSTALL_DIR - optional; a prefix containing lib/cmake/rpp/rpp-config.cmake
+#                    (what `coverage/rpp/run_coverage.sh` produces under
+#                    output/rpp/work/<ts>/install). Auto-detected as the latest
+#                    such run if unset. Needed so amd_openvx_extensions'
+#                    find_package(rpp 3.1.0 QUIET) succeeds and amd_rpp/vx_rpp
+#                    gets built - without it, vx_rpp is silently excluded and
+#                    rocAL's FindMIVisionX.cmake then fails downstream (it
+#                    requires libvx_rpp.so, not just libopenvx.so).
 #
 # This script does not push/commit anything. It builds, runs tests, and
 # writes report files under coverage/report/ and coverage/work/. The one
@@ -119,8 +127,33 @@ REPORT_DIR="${OUT_ROOT}/report"
 CTS_SRC_DIR="${WORK}/OpenVX-cts-src"
 mkdir -p "${WORK}" "${REPORT_DIR}"
 
+# RPP, for the amd_rpp / vx_rpp OpenVX extension (amd_openvx_extensions/CMakeLists.txt
+# does `find_package(rpp 3.1.0 QUIET)`; without it finding a real install, amd_rpp is
+# silently excluded from the build on BOTH backends - this is also what rocAL's
+# FindMIVisionX.cmake needs later, since it treats VXRPP_LIBRARIES as REQUIRED, not
+# optional). coverage/rpp/run_coverage.sh installs into output/rpp/work/<ts>/install
+# (generating lib/cmake/rpp/rpp-config.cmake) - auto-detect the latest one unless an
+# explicit RPP_INSTALL_DIR override is given.
+if [ -z "${RPP_INSTALL_DIR:-}" ]; then
+  RPP_INSTALL_DIR="$(find "${LIBS_COVERAGE_ROOT}/output/rpp/work" -mindepth 1 -maxdepth 1 -type d 2>/dev/null \
+    | sort | tail -1)"
+  [ -n "${RPP_INSTALL_DIR}" ] && RPP_INSTALL_DIR="${RPP_INSTALL_DIR}/install"
+fi
+RPP_CMAKE_ARGS=()
+if [ -n "${RPP_INSTALL_DIR:-}" ] && [ -f "${RPP_INSTALL_DIR}/lib/cmake/rpp/rpp-config.cmake" ]; then
+  RPP_CMAKE_ARGS=(-Drpp_DIR="${RPP_INSTALL_DIR}/lib/cmake/rpp")
+  echo "Found RPP install: ${RPP_INSTALL_DIR} (amd_rpp/vx_rpp will be built)"
+else
+  echo "NOTE: no RPP install found (looked for a latest 'output/rpp/work/*/install' or" >&2
+  echo "      \$RPP_INSTALL_DIR) - amd_rpp/vx_rpp extension will be excluded from this" >&2
+  echo "      build, and rocAL's FindMIVisionX.cmake will then fail to find MIVisionX" >&2
+  echo "      (it requires libvx_rpp.so). Run 'coverage/rpp/run_coverage.sh' first, or" >&2
+  echo "      set RPP_INSTALL_DIR to an existing RPP install prefix, to fix this." >&2
+fi
+
 echo "== MIVisionX coverage run ${TS} =="
 echo "   ROCM_PATH=${ROCM_PATH}"
+echo "   RPP_INSTALL_DIR=${RPP_INSTALL_DIR:-<none - amd_rpp will be excluded>}"
 echo "   work dir: ${WORK}"
 
 NPROC="$(nproc)"
@@ -179,6 +212,7 @@ run_code_coverage_backend() {
   cmake -S "${SRC_ROOT}" -B "${BUILD_DIR}" \
     -DROCM_PATH="${ROCM_PATH}" \
     "${BACKEND_ARGS[@]}" \
+    "${RPP_CMAKE_ARGS[@]}" \
     -DCODE_COVERAGE=ON \
     -DCMAKE_BUILD_TYPE=Debug \
     -DCMAKE_C_COMPILER="${CLANG}" \
