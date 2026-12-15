@@ -11,7 +11,10 @@
 # not be meaningful.
 #
 # What each backend pass does:
-#   1. configure + build with -DENABLE_CODE_COVERAGE=ON -DCMAKE_BUILD_TYPE=Debug
+#   1. configure + build with real LLVM coverage instrumentation flags
+#      (-DCMAKE_CXX_FLAGS=... - see "COVERAGE FLAGS" note below; rocAL has NO
+#      native coverage CMake option unlike RPP/MIVisionX's CODE_COVERAGE, so
+#      the raw compiler/linker flags are passed directly) -DCMAKE_BUILD_TYPE=Debug
 #      -DBACKEND=<CPU|HIP> -DBUILD_PYPACKAGE=ON
 #   2. print the `sudo make install` line and wait - this script never runs
 #      sudo itself (no interactive tool call can), matching the rocal-validate
@@ -27,16 +30,52 @@
 #   7. write coverage/report/coverage-<backend>.md using the same summary-table
 #      shape as MIVisionX's CI "Post coverage summary" step
 #
+# COVERAGE FLAGS (read before changing this): unlike RPP (`CODE_COVERAGE`) and
+# MIVisionX (`CODE_COVERAGE`), rocAL's CMakeLists.txt defines NO coverage option
+# at all - grep the whole tree for "COVERAGE" and there is nothing. An earlier
+# version of this script passed `-DENABLE_CODE_COVERAGE=ON`, which CMake
+# accepts silently (unknown -D cache vars are not an error) and which then does
+# *nothing* - librocal.so was built as an ordinary, uninstrumented Debug build,
+# so llvm-profdata/llvm-cov had no real profiling data to report on (ctest would
+# produce zero .profraw files and the "no profraw files" guard below would fire
+# for every run). Fixed by passing the raw instrumentation flags directly via
+# CMAKE_CXX_FLAGS instead of a made-up option name. Matching RPP's own
+# documented reasoning: a BLANKET `-fprofile-instr-generate` breaks the HIP
+# *device* compile pass (rocAL_hip/CMakeLists.txt compiles HIP kernel .cpp
+# files through the same single amdclang++ invocation that also produces host
+# code - there is no separate device-only translation unit to exclude), so the
+# HIP backend pass scopes the flags to `-Xarch_host` (host-only, same as RPP);
+# the CPU backend pass has no device compile at all (rocAL_hip is only
+# add_subdirectory'd when BACKEND=HIP) so it uses the flags unscoped. Also
+# reuses RPP's own documented workaround for the resulting missing
+# `__prof_rocm::*`/`__sanitizer_internal_mem*` symbols (this box's amdclang++/
+# lld auto-links the generic `libclang_rt.profile.a`, which leaves those
+# symbols undefined) - applied to BOTH CMAKE_SHARED_LINKER_FLAGS (librocal.so,
+# rocal_pybind*.so) and CMAKE_EXE_LINKER_FLAGS (tests/cpp_api's standalone
+# executables, add_subdirectory'd from the same top-level build and so
+# independently instrumented+linked, not just consumers of an already-resolved
+# librocal.so the way rpp_tests is for RPP).
+#
 # Usage:
 #   ./coverage/run_coverage.sh [cpu|hip|both]      (default: both)
 #
 # Required env (same as rocal-validate Phase 0b):
-#   ROCM_PATH       - ROCm install with amdclang++, llvm-profdata, llvm-cov.
-#                     Auto-detected by ../common/detect-rocm-path.sh if unset
-#                     (checks $ROCM_PATH, /opt/rocm, ~/rocm/*, which hipcc).
-#   ROCAL_DATA_PATH - MIVisionX-data checkout holding the goldens. No
-#                     portable default - must be set explicitly (this is test
-#                     data, not a toolchain path auto-detection can find).
+#   ROCM_PATH             - ROCm install with amdclang++, llvm-profdata, llvm-cov.
+#                           Auto-detected by ../common/detect-rocm-path.sh if unset
+#                           (checks $ROCM_PATH, /opt/rocm, ~/rocm/*, which hipcc).
+#   ROCAL_DATA_PATH       - MIVisionX-data checkout holding the goldens. No
+#                           portable default - must be set explicitly (this is test
+#                           data, not a toolchain path auto-detection can find).
+#   MIVISIONX_INSTALL_DIR - optional; a MIVisionX install prefix (what
+#                           `coverage/mivisionx/run_coverage.sh` produces under
+#                           output/mivisionx/work/<ts>/install-<cpu|hip>). Auto-
+#                           detected per-backend (latest CPU install for the CPU
+#                           pass, latest HIP install for the HIP pass) if unset.
+#                           Passed to rocAL as -DMIVisionX_PATH=..., which is what
+#                           rocAL's own cmake/FindMIVisionX.cmake module actually
+#                           looks at (rocAL uses a hand-written Find-module, not
+#                           CMake Config mode, so this is the one variable that
+#                           matters here - not a "MIVisionX Config package").
 #
 # This script does NOT install anything with sudo and does NOT push/commit
 # anything. It only builds, runs tests, and writes report files under
@@ -79,6 +118,25 @@ if [ ! -x "${LLVM_PROFDATA}" ] || [ ! -x "${LLVM_COV}" ]; then
   echo "ERROR: llvm-profdata / llvm-cov not found under ${LLVM_BIN}" >&2
   echo "       Set ROCM_PATH to a ROCm install that ships amdclang's LLVM tools." >&2
   exit 1
+fi
+
+# Same missing-profiling-runtime-symbol workaround coverage/rpp/run_coverage.sh
+# documents at length (see this script's header comment, "COVERAGE FLAGS"):
+# amdclang++/lld auto-links the generic libclang_rt.profile.a once any target is
+# compiled with -fprofile-instr-generate, which leaves __prof_rocm::*/
+# __sanitizer_internal_mem* undefined; libclang_rt.profile_rocm.a + csan.so
+# resolve them. Built once here, applied to every backend pass below.
+CLANGXX="${ROCM_PATH}/lib/llvm/bin/amdclang++"
+CRT_LIBDIR="$("${CLANGXX}" -print-resource-dir)/lib/x86_64-unknown-linux-gnu"
+PROFILE_ROCM_A="${CRT_LIBDIR}/libclang_rt.profile_rocm.a"
+EXTRA_LINKER_FLAGS=""
+if [ -f "${CRT_LIBDIR}/libclang_rt.csan.so" ] && [ -f "${PROFILE_ROCM_A}" ]; then
+  EXTRA_LINKER_FLAGS="-L${CRT_LIBDIR} -Wl,-rpath,${CRT_LIBDIR} -lclang_rt.csan ${PROFILE_ROCM_A}"
+else
+  echo "WARNING: libclang_rt.csan.so / libclang_rt.profile_rocm.a not found under" >&2
+  echo "         ${CRT_LIBDIR} - linking librocal.so/test executables may fail with" >&2
+  echo "         undefined __prof_rocm_*/__sanitizer_internal_mem* symbols. See" >&2
+  echo "         coverage/rpp/run_coverage.sh's header comment for the full story." >&2
 fi
 
 if [ ! -d "${ROCAL_DATA_PATH}/rocal_data/GoldenOutputsTensor" ]; then
@@ -147,15 +205,53 @@ run_backend() {
     PYBIND11_DIR_ARGS=(-Dpybind11_DIR="$(python3 -m pybind11 --cmakedir)")
   fi
 
+  # MIVisionX: rocAL's own cmake/FindMIVisionX.cmake (a hand-written Find-module,
+  # not a MIVisionX-exported Config package - see this script's header comment)
+  # looks under $ENV{MIVisionX_PATH}/{include,lib} first. Without this, it falls
+  # back to ROCM_PATH/usr, which won't have MIVisionX unless it happens to also be
+  # installed there - auto-detect the latest matching-backend MIVisionX install
+  # from coverage/mivisionx/run_coverage.sh's own output, per CPU/HIP pass, unless
+  # MIVISIONX_INSTALL_DIR is explicitly given.
+  local mivisionx_install="${MIVISIONX_INSTALL_DIR:-}"
+  if [ -z "${mivisionx_install}" ]; then
+    mivisionx_install="$(find "${LIBS_COVERAGE_ROOT}/output/mivisionx/work" -mindepth 1 -maxdepth 1 -type d 2>/dev/null \
+      | sort | tail -1)"
+    [ -n "${mivisionx_install}" ] && mivisionx_install="${mivisionx_install}/install-${backend_lc}"
+  fi
+  local MIVISIONX_PATH_ARGS=()
+  if [ -n "${mivisionx_install}" ] && [ -f "${mivisionx_install}/include/mivisionx/vx_ext_amd.h" ]; then
+    MIVISIONX_PATH_ARGS=(-DMIVisionX_PATH="${mivisionx_install}")
+    echo "[${BACKEND}] Found MIVisionX install: ${mivisionx_install}"
+  else
+    echo "WARNING: [${BACKEND}] no matching MIVisionX install found (looked for a" >&2
+    echo "         latest 'output/mivisionx/work/*/install-${backend_lc}' or" >&2
+    echo "         \$MIVISIONX_INSTALL_DIR) - rocAL's find_package(MIVisionX) will" >&2
+    echo "         fail unless MIVisionX is also installed under ROCM_PATH/usr." >&2
+    echo "         Run 'coverage/mivisionx/run_coverage.sh ${backend_lc}' first, or set" >&2
+    echo "         MIVISIONX_INSTALL_DIR, to fix this." >&2
+  fi
+
+  # rocAL has no coverage CMake option (see header comment) - pass the real
+  # instrumentation flags directly. CPU has no HIP device compile pass at all
+  # (rocAL_hip is only add_subdirectory'd for BACKEND=HIP) so the flags apply
+  # unscoped; HIP must scope them to -Xarch_host, same reason/same fix as RPP.
+  local COVERAGE_CXX_FLAGS="-fprofile-instr-generate -fcoverage-mapping"
+  if [ "${BACKEND}" = "HIP" ]; then
+    COVERAGE_CXX_FLAGS="-Xarch_host -fprofile-instr-generate -Xarch_host -fcoverage-mapping"
+  fi
+
   cmake -S "${SRC_ROOT}" -B "${BUILD_DIR}" \
     -DROCM_PATH="${ROCM_PATH}" \
     -DBACKEND="${BACKEND}" \
     -DCMAKE_BUILD_TYPE=Debug \
-    -DENABLE_CODE_COVERAGE=ON \
+    -DCMAKE_CXX_FLAGS="${COVERAGE_CXX_FLAGS}" \
+    -DCMAKE_SHARED_LINKER_FLAGS="${EXTRA_LINKER_FLAGS}" \
+    -DCMAKE_EXE_LINKER_FLAGS="${EXTRA_LINKER_FLAGS}" \
     -DBUILD_PYPACKAGE=ON \
     -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
     "${RAPIDJSON_OVERRIDE_ARGS[@]}" \
     "${PYBIND11_DIR_ARGS[@]}" \
+    "${MIVISIONX_PATH_ARGS[@]}" \
     -DCMAKE_DISABLE_FIND_PACKAGE_LibTar=ON \
     2>&1 | tee "${WORK}/configure-${backend_lc}.log"
 
