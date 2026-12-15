@@ -79,14 +79,31 @@ instrumented build already exists under `output/<dep>/`:
 | Library     | Depends on (for a meaningful run)                          |
 |-------------|--------------------------------------------------------------|
 | MIVisionX   | RPP (its `amd_rpp` / `vx_rpp` extension links against RPP)  |
-| rocAL       | RPP (rocAL's OpenVX node layer runs through MIVisionX/RPP)  |
+| rocAL       | MIVisionX (its `find_package(MIVisionX)`), which in turn needs RPP (see MIVisionX's row) |
 | rocPyDecode | rocDecode **and** rocJPEG (it wraps both as Python bindings) |
 | RPP         | none                                                           |
 | rocCV       | none                                                           |
 | rocDecode   | none                                                           |
 | rocJPEG     | none                                                           |
 
-For each library in the resolved run order that has a dependency:
+**RPP -> MIVisionX -> rocAL is auto-wired, not just flagged.** Unlike the
+generic "flag and ask" handling below, this specific chain is wired at
+*build* time, not just checked: `coverage/rpp/run_coverage.sh` installs RPP
+to `output/rpp/work/<ts>/install` (generating `rpp-config.cmake`);
+`coverage/mivisionx/run_coverage.sh` auto-detects the latest such install and
+passes `-Drpp_DIR=...` so `amd_rpp`/`vx_rpp` actually gets built (without this,
+`vx_rpp` is silently excluded and rocAL's `find_package(MIVisionX)` fails
+later, since its own `cmake/FindMIVisionX.cmake` module - not a MIVisionX-
+exported Config package; MIVisionX has none - treats `libvx_rpp.so` as
+required); `coverage/rocal/run_coverage.sh` then auto-detects the latest
+*matching-backend* (`install-cpu` for its CPU pass, `install-hip` for its HIP
+pass) MIVisionX install and passes `-DMIVisionX_PATH=...`. So running RPP then
+MIVisionX then rocAL, in that order, with no extra setup, just works. Override
+with `RPP_INSTALL_DIR` / `MIVISIONX_INSTALL_DIR` env vars if you need to point
+at something other than "the latest run on this machine" (e.g. comparing
+against an older install).
+
+For every *other* dependency in the table above (not part of that chain):
 1. Check whether that dependency is *also* in this run's selection, **or**
    whether `output/<dep>/report/` already exists from a prior run on this
    machine.
