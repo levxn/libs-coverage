@@ -1,0 +1,32 @@
+# Local-only functional-coverage tool for rocDecode - not committed, not pushed.
+# Mirrors samples/videoDecodeCaps/CMakeLists.txt's find_package shape so it can
+# be built the same way run_coverage.sh already builds every ctest sample
+# (ROCM_PATH for compiler/HIP discovery, rocdecode_DIR to pin
+# find_package(rocdecode) at this run's instrumented install).
+cmake_minimum_required(VERSION 3.10)
+if(DEFINED ENV{ROCM_PATH})
+  set(ROCM_PATH $ENV{ROCM_PATH} CACHE PATH "Default ROCm installation path")
+elseif(ROCM_PATH)
+  message("-- INFO:ROCM_PATH Set -- ${ROCM_PATH}")
+else()
+  set(ROCM_PATH /opt/rocm CACHE PATH "Default ROCm installation path")
+endif()
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED On)
+set(CMAKE_CXX_EXTENSIONS ON)
+if(NOT DEFINED CMAKE_CXX_COMPILER)
+  set(CMAKE_C_COMPILER ${ROCM_PATH}/lib/llvm/bin/amdclang)
+  set(CMAKE_CXX_COMPILER ${ROCM_PATH}/lib/llvm/bin/amdclang++)
+endif()
+project(capability_probe)
+list(APPEND CMAKE_PREFIX_PATH ${ROCM_PATH}/lib/cmake)
+set(HIP_PLATFORM amd CACHE STRING "HIP platform")
+find_package(HIP QUIET)
+find_package(rocdecode QUIET)
+if(HIP_FOUND AND rocdecode_FOUND)
+    include_directories(${rocdecode_INCLUDE_DIR})
+    add_executable(${PROJECT_NAME} capability_probe.cpp)
+    target_link_libraries(${PROJECT_NAME} hip::host rocdecode::rocdecode)
+else()
+    message(FATAL_ERROR "-- ERROR!: ${PROJECT_NAME} excluded! unmet dependencies (HIP_FOUND=${HIP_FOUND} rocdecode_FOUND=${rocdecode_FOUND})")
+endif()
