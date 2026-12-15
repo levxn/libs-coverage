@@ -208,6 +208,24 @@ if [[ -z "${LIBRPP}" || ! -f "${LIBRPP}" ]]; then
 fi
 echo "librpp.so built: ${LIBRPP}"
 
+echo
+echo "---------------------------------------------------------------"
+echo "Install (generates rpp-config.cmake under lib/cmake/rpp/ - this is"
+echo "what lets MIVisionX's amd_rpp extension, and in turn rocAL's"
+echo "FindMIVisionX.cmake, find this RPP build via find_package(rpp ...)."
+echo "Installed under OUT_ROOT, not ROCM_PATH - no sudo needed.)"
+echo "---------------------------------------------------------------"
+INSTALL_DIR="${WORK}/install"
+mkdir -p "${INSTALL_DIR}"
+if cmake --install "${BUILD_DIR}" --prefix "${INSTALL_DIR}"; then
+    echo "Installed to: ${INSTALL_DIR}"
+    echo "  (rpp-config.cmake expected at: ${INSTALL_DIR}/lib/cmake/rpp/rpp-config.cmake)"
+else
+    echo "WARNING: cmake --install failed - rpp-config.cmake will not be available for" >&2
+    echo "         MIVisionX's amd_rpp extension to find. Code coverage continues anyway" >&2
+    echo "         since it only needs the BUILD tree, not the install." >&2
+fi
+
 # Top-level CMakeLists.txt sets CMAKE_RUNTIME_OUTPUT_DIRECTORY to ${CMAKE_BINARY_DIR}/bin
 # for the whole build, so rpp_tests lands there, not under utilities/test/ itself.
 RPP_TESTS_BIN="${BUILD_DIR}/bin/rpp_tests"
@@ -313,6 +331,8 @@ cp "${WORK}/functional-coverage.md" "${REPORT_DIR}/functional-coverage.md"
 echo
 echo "================================================================="
 echo "Done. Reports written under: ${REPORT_DIR}"
+echo "Installed RPP (for MIVisionX's amd_rpp / rocAL's FindMIVisionX to find"
+echo "via find_package(rpp ...)): ${INSTALL_DIR}"
 echo
 echo "This run covers CODE COVERAGE (coverage.md, HOST+HIP merged into one"
 echo "report since BACKEND=HIP builds both into one librpp.so; profraw from"
