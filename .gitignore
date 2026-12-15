@@ -1,0 +1,18 @@
+# Build/report output - disposable, regenerable, can be gigabytes. Never
+# committed; this is also the reason output/ lives outside every submodule
+# in the first place.
+/output/
+
+# Per-library stray caches from running the Python report generators.
+coverage/**/__pycache__/
+coverage/**/*.pyc
+dashboard/__pycache__/
+dashboard/*.pyc
+
+# The dashboard's generated HTML - large (tens of MB), fully regenerable
+# from output/, tied to one machine's data.
+/coverage_dashboard.html
+/coverage.html
+
+# Stray logs if a run was captured to a file ad hoc.
+*.log

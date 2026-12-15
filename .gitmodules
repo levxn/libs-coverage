@@ -1,0 +1,18 @@
+[submodule "libs/MIVisionX"]
+	path = libs/MIVisionX
+	url = https://github.com/ROCm/MIVisionX.git
+[submodule "libs/rocAL"]
+	path = libs/rocAL
+	url = https://github.com/ROCm/rocAL.git
+[submodule "libs/rocCV"]
+	path = libs/rocCV
+	url = https://github.com/ROCm/rocCV.git
+[submodule "libs/rocPyDecode"]
+	path = libs/rocPyDecode
+	url = https://github.com/ROCm/rocPyDecode.git
+[submodule "rocm-libraries"]
+	path = libs/rocm-libraries
+	url = https://github.com/ROCm/rocm-libraries.git
+[submodule "rocm-systems"]
+	path = libs/rocm-systems
+	url = https://github.com/ROCm/rocm-systems.git
